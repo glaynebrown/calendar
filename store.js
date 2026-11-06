@@ -30,6 +30,64 @@ function writeJSON(key, value) {
   localStorage.setItem(key, JSON.stringify(value));
 }
 
+// ---- Safe list saving (shared lists). A list change is saved as just the
+// change -- "add milk", "tick Vanicream", "delete", "reorder" -- applied on
+// top of the LATEST list on the server inside a transaction, never as this
+// phone's whole copy (which may be out of date and used to wipe out other
+// people's changes). Changes made with no signal wait on this phone and
+// go up the same way once it's back online. ----
+// What changed between two versions of a list's items (each item has an id).
+function diffNoteItems(base, next) {
+  base = base || []; next = next || [];
+  const baseById = new Map(base.map(i => [i.id, i]));
+  const nextIds = new Set(next.map(i => i.id));
+  const removed = base.filter(i => !nextIds.has(i.id)).map(i => i.id);
+  const added = [];
+  const changed = {};
+  next.forEach((it, idx) => {
+    const was = baseById.get(it.id);
+    if (!was) { added.push({ item: it, after: idx > 0 ? next[idx - 1].id : null }); return; }
+    const fields = {};
+    new Set([...Object.keys(was), ...Object.keys(it)]).forEach(k => {
+      if (k === 'id') return;
+      if (JSON.stringify(was[k]) !== JSON.stringify(it[k])) fields[k] = it[k] === undefined ? null : it[k];
+    });
+    if (Object.keys(fields).length) changed[it.id] = fields;
+  });
+  const baseOrder = base.filter(i => nextIds.has(i.id)).map(i => i.id);
+  const nextOrder = next.filter(i => baseById.has(i.id)).map(i => i.id);
+  const order = baseOrder.join('|') === nextOrder.join('|') ? null : nextOrder;
+  if (!removed.length && !added.length && !Object.keys(changed).length && !order) return null;
+  return { removed, added, changed, order };
+}
+// Applies those changes to (possibly newer) items. Safe to apply twice.
+function applyNoteItemOps(items, ops) {
+  if (!ops) return items || [];
+  const removed = new Set(ops.removed || []);
+  let out = (items || []).filter(i => !removed.has(i.id)).map(i => {
+    const f = (ops.changed || {})[i.id];
+    if (!f) return i;
+    const merged = { ...i };
+    Object.entries(f).forEach(([k, v]) => { if (v === null) delete merged[k]; else merged[k] = v; });
+    return merged;
+  });
+  if (ops.order) {
+    const inOrder = new Set(ops.order);
+    const slots = [];
+    out.forEach((i, idx) => { if (inOrder.has(i.id)) slots.push(idx); });
+    const byId = new Map(out.map(i => [i.id, i]));
+    const ordered = ops.order.filter(id => byId.has(id)).map(id => byId.get(id));
+    slots.forEach((slot, k) => { if (ordered[k]) out[slot] = ordered[k]; });
+  }
+  (ops.added || []).forEach(({ item, after }) => {
+    if (out.some(i => i.id === item.id)) return;
+    const at = after == null ? 0 : out.findIndex(i => i.id === after) + 1;
+    if (after != null && at === 0) out.push(item);
+    else out.splice(at, 0, item);
+  });
+  return out;
+}
+
 function uid() {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }
@@ -312,7 +370,18 @@ const Store = {
     // whoever the owner happens to be connected to.
     _unsubscribers.push(db.collection('notes').where('visibleTo', 'array-contains', userId).onSnapshot(
       snap => {
-        _cache.notes = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        // Show the server's lists plus any of this phone's list changes
+        // still on their way up (see Store.flushNoteOps).
+        _cache.notes = snap.docs.map(d => {
+          const note = { id: d.id, ...d.data() };
+          const pending = this._noteOps().filter(o => o.noteId === note.id);
+          if (pending.length && Array.isArray(note.items)) {
+            note.items = pending.reduce((items, o) => applyNoteItemOps(items, o.ops), note.items);
+          }
+          return note;
+        });
+        this._noteShown = {};
+        _cache.notes.forEach(n => { this._noteShown[n.id] = JSON.parse(JSON.stringify(n.items || [])); });
         settle('notes'); notify();
       },
       // Without an error handler here, a failed query (e.g. the Firestore
@@ -1854,15 +1923,84 @@ const Store = {
     _cache.notes.push(full);
     firebase.firestore().collection('notes').doc(id).set(full);
   },
+  // Saves only what changed: list items as add/tick/delete/reorder changes
+  // on top of the latest list (see diffNoteItems), everything else as just
+  // those fields -- so one phone's out-of-date copy can never overwrite
+  // someone else's changes.
   updateNote(id, patch) {
     const idx = _cache.notes.findIndex(n => n.id === id);
     if (idx < 0) return;
     const merged = { ..._cache.notes[idx], ...patch };
+    const fields = { ...patch };
     if ('sharedWith' in patch || 'ownerId' in patch) {
       merged.visibleTo = Array.from(new Set([merged.ownerId, ...(merged.sharedWith || [])]));
+      fields.visibleTo = merged.visibleTo;
     }
     _cache.notes[idx] = merged;
-    firebase.firestore().collection('notes').doc(id).set(merged);
+    if ('items' in fields) {
+      const shown = (this._noteShown || {})[id];
+      const ops = diffNoteItems(shown || [], patch.items || []);
+      this._noteShown = this._noteShown || {};
+      this._noteShown[id] = JSON.parse(JSON.stringify(patch.items || []));
+      delete fields.items;
+      if (ops) this._queueNoteOps(id, ops);
+    }
+    Object.keys(fields).forEach(k => { if (fields[k] === undefined) delete fields[k]; });
+    if (Object.keys(fields).length) {
+      firebase.firestore().collection('notes').doc(id).update(fields)
+        .catch(err => console.warn('Note update failed:', err.code));
+    }
+  },
+  _noteOpsKey() {
+    return `fc_noteOps_${this.getCurrentUserId()}`;
+  },
+  _noteOps() {
+    return readJSON(this._noteOpsKey(), []);
+  },
+  _queueNoteOps(noteId, ops) {
+    const queue = this._noteOps();
+    queue.push({ qid: uid(), noteId, ops, tries: 0 });
+    writeJSON(this._noteOpsKey(), queue);
+    this.flushNoteOps();
+  },
+  // Sends this phone's waiting list changes, oldest first, each applied to
+  // the server's latest list in a transaction. No signal: they wait here
+  // (and keep showing) until the next try -- coming back online, reopening
+  // the app, or the next change.
+  flushNoteOps() {
+    if (this._flushing) { this._flushAgain = true; return this._flushing; }
+    this._flushing = (async () => {
+      const db = firebase.firestore();
+      while (true) {
+        const queue = this._noteOps();
+        if (!queue.length || (typeof navigator !== 'undefined' && navigator.onLine === false)) break;
+        const entry = queue[0];
+        const ref = db.collection('notes').doc(entry.noteId);
+        let drop = false;
+        try {
+          await db.runTransaction(async tx => {
+            const doc = await tx.get(ref);
+            if (!doc.exists) { drop = true; return; }
+            tx.update(ref, { items: applyNoteItemOps(doc.data().items || [], entry.ops) });
+          });
+          drop = true;
+        } catch (err) {
+          const offline = ['unavailable', 'deadline-exceeded', 'failed-precondition'].includes(err.code) || navigator.onLine === false;
+          if (!offline) {
+            entry.tries = (entry.tries || 0) + 1;
+            if (err.code === 'permission-denied' || err.code === 'not-found' || entry.tries >= 5) drop = true;
+            else writeJSON(this._noteOpsKey(), queue);
+          }
+          console.warn('List change not saved yet:', err.code);
+          if (!drop) break;
+        }
+        if (drop) writeJSON(this._noteOpsKey(), this._noteOps().filter(o => o.qid !== entry.qid));
+      }
+    })().finally(() => {
+      this._flushing = null;
+      if (this._flushAgain) { this._flushAgain = false; this.flushNoteOps(); }
+    });
+    return this._flushing;
   },
   deleteNote(id) {
     if (_cache.noteLooks[id]) this.clearMyNoteLook(id);
@@ -1904,20 +2042,33 @@ const Store = {
   // get the same 3-day grace instead of vanishing on the spot. Runs on app
   // open and whenever the app comes back to the foreground; whichever
   // household device runs it first does the cleanup for everyone.
+  // Drops to-do items checked off over 3 days ago. Decided on the server's
+  // own latest list inside a transaction (this phone's copy only picks
+  // which lists to look at), so it can never put back or remove anything
+  // based on an old copy -- e.g. right after reopening the app.
   cleanupCheckedItems() {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const now = Date.now();
     const MAX_AGE = 3 * 24 * 60 * 60 * 1000;
+    const needsTidy = items => items.some(it => it && it.checked && (!it.checkedAt || now - it.checkedAt > MAX_AGE));
+    const db = firebase.firestore();
     _cache.notes.forEach(note => {
       if (!Array.isArray(note.items) || note.type === 'bullets' || note.type === 'numbered') return;
-      let changed = false;
-      const items = [];
-      note.items.forEach(it => {
-        if (!it || !it.checked) { items.push(it); return; }
-        if (!it.checkedAt) { items.push({ ...it, checkedAt: now }); changed = true; return; }
-        if (now - it.checkedAt > MAX_AGE) { changed = true; return; }
-        items.push(it);
-      });
-      if (changed) this.updateNote(note.id, { items });
+      if (!needsTidy(note.items)) return;
+      const ref = db.collection('notes').doc(note.id);
+      db.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        if (!doc.exists) return;
+        const items = doc.data().items || [];
+        if (!needsTidy(items)) return;
+        const kept = [];
+        items.forEach(it => {
+          if (!it || !it.checked) { kept.push(it); return; }
+          if (!it.checkedAt) { kept.push({ ...it, checkedAt: now }); return; }
+          if (now - it.checkedAt <= MAX_AGE) kept.push(it);
+        });
+        tx.update(ref, { items: kept });
+      }).catch(err => console.warn('List tidy-up skipped:', err.code));
     });
   },
   getShowChecked(userId) {

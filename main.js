@@ -127,10 +127,14 @@ const App = {
     //    reset and keep filtering the default view down after reopening.
     // Coming back to the app (it can sit open in the background for days):
     // drop any to-do items that have now been checked for over 3 days.
+    // (cleanupCheckedItems itself waits until the lists are fresh from the
+    // server.) Also sends any list changes made while there was no signal.
     document.addEventListener('visibilitychange', () => {
       if (document.hidden || !Store.getCurrentUserId()) return;
+      Store.flushNoteOps();
       Store.cleanupCheckedItems();
     });
+    window.addEventListener('online', () => { if (Store.getCurrentUserId()) Store.flushNoteOps(); });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) return;
       const userId = Store.getCurrentUserId();
@@ -180,6 +184,7 @@ const App = {
       Store.reconcileHouseholdTies(user.uid);
       Store.reconcileViewerAccess(user.uid);
       Store.migrateLegacyEventColors(user.uid);
+      Store.flushNoteOps();
       Store.cleanupCheckedItems();
       this.checkReminderAcks();
     });

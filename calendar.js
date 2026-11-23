@@ -3780,18 +3780,56 @@ const Calendar = {
       let endTimeVal = event && event.endTime ? event.endTime : null;
       const timeBtn = root.querySelector('#ev-time-btn');
       const timeEndBtn = root.querySelector('#ev-time-end-btn');
+      // End time rules (agreed): picking a start with no end fills the end
+      // 1 hour later. That automatic end follows the start when the start
+      // moves (same length). Once you pick the end yourself it's yours --
+      // changing the start leaves it alone, unless that would put it before
+      // the start; then it resets to 1 hour after the start and is automatic
+      // again. Changing the end NEVER changes the start. Same-day only
+      // (an event through another day is left alone); capped at 11:59 PM.
+      let endAuto = !endTimeVal;
+      const toMins = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+      const fromMins = m => { const c = Math.max(0, Math.min(m, 23 * 60 + 59)); return `${String(Math.floor(c / 60)).padStart(2, '0')}:${String(c % 60).padStart(2, '0')}`; };
+      const sameDay = () => !(throughVal && throughVal > dateVal);
+      function showStart() {
+        timeBtn.querySelector('.tf-text').textContent = startTimeVal ? formatTime12(startTimeVal) : 'Add start time';
+        timeBtn.classList.toggle('placeholder', !startTimeVal);
+      }
+      function showEnd() {
+        timeEndBtn.querySelector('.tf-text').textContent = endTimeVal ? formatTime12(endTimeVal) : 'Add end time';
+        timeEndBtn.classList.toggle('placeholder', !endTimeVal);
+      }
+      function setStart(val) {
+        startTimeVal = val;
+        if (!val) {
+          endTimeVal = null;
+          endAuto = true;
+        } else if (!endTimeVal) {
+          endTimeVal = fromMins(toMins(val) + 60);
+          endAuto = true;
+        } else if (sameDay()) {
+          // An automatic end is always 1 hour after the start.
+          if (endAuto) endTimeVal = fromMins(toMins(val) + 60);
+          if (toMins(endTimeVal) < toMins(val)) {
+            endTimeVal = fromMins(toMins(val) + 60);
+            endAuto = true;
+          }
+        }
+        showStart();
+        showEnd();
+      }
       timeBtn.addEventListener('click', () => {
-        openTimePicker(startTimeVal, null, val => {
-          startTimeVal = val;
-          timeBtn.querySelector('.tf-text').textContent = val ? formatTime12(val) : 'Add start time';
-          timeBtn.classList.toggle('placeholder', !val);
-        });
+        openTimePicker(startTimeVal, null, val => setStart(val));
       });
       timeEndBtn.addEventListener('click', () => {
         openTimePicker(endTimeVal, null, val => {
           endTimeVal = val;
-          timeEndBtn.querySelector('.tf-text').textContent = val ? formatTime12(val) : 'Add end time';
-          timeEndBtn.classList.toggle('placeholder', !val);
+          endAuto = !val;
+          if (val && startTimeVal && sameDay() && toMins(val) < toMins(startTimeVal)) {
+            endTimeVal = fromMins(toMins(startTimeVal) + 60);
+            endAuto = true;
+          }
+          showEnd();
         });
       });
 
@@ -3806,16 +3844,12 @@ const Calendar = {
       const titleInput = root.querySelector('#ev-title');
       const titleSuggestions = root.querySelector('#ev-title-suggestions');
       function applyPresetFields(match) {
-        if (match.time) {
-          startTimeVal = match.time;
-          timeBtn.querySelector('.tf-text').textContent = formatTime12(match.time);
-          timeBtn.classList.remove('placeholder');
-        }
         if (match.endTime) {
           endTimeVal = match.endTime;
-          timeEndBtn.querySelector('.tf-text').textContent = formatTime12(match.endTime);
-          timeEndBtn.classList.remove('placeholder');
+          endAuto = false;
+          showEnd();
         }
+        if (match.time) setStart(match.time);
         if (match.category) { categoryVal = match.category; refreshCategoryBtn(); }
         if (match.color) { colorVal = match.color; refreshColorBtn(); }
         if (match.notes) root.querySelector('#ev-notes').value = match.notes;

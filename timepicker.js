@@ -2,12 +2,28 @@ const TP_ROW_HEIGHT = 44;
 const TP_VISIBLE_ROWS = 5;
 const TP_PAD = (TP_ROW_HEIGHT * TP_VISIBLE_ROWS - TP_ROW_HEIGHT) / 2;
 
+// Settings -> Calendar -> "Military time" (each person's own choice,
+// saved on their account so reminder notifications follow it too).
+function useMilitaryTime() {
+  const me = typeof Store !== 'undefined' && Store.getAccount ? Store.getAccount(Store.getCurrentUserId()) : null;
+  return !!(me && me.militaryTime);
+}
+
+// Shows a 'HH:MM' time the way this person likes it: "3:00 PM", or "15:00"
+// with Military time on. (Kept its old name -- it's used everywhere.)
 function formatTime12(hhmm) {
   if (!hhmm) return '';
   const [h, m] = hhmm.split(':').map(Number);
+  if (useMilitaryTime()) return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
   const ampm = h >= 12 ? 'PM' : 'AM';
   const h12 = h % 12 === 0 ? 12 : h % 12;
   return `${h12}:${String(m).padStart(2, '0')} ${ampm}`;
+}
+
+// Same, for a moment in time (e.g. when someone tapped Got it).
+function formatClock(ms) {
+  const d = new Date(ms);
+  return formatTime12(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
 }
 
 function to24Hour(h12, minute, ampm) {
@@ -123,26 +139,33 @@ function tpSetupColumn(col, realCount, initialIndex, onSettle, loop) {
 // currentValue: 'HH:MM' 24h string or null. onConfirm(value) called with 'HH:MM' or null (cleared).
 function openTimePicker(currentValue, dateLabel, onConfirm) {
   const now = new Date();
+  const military = useMilitaryTime();
   let h24 = currentValue ? parseInt(currentValue.split(':')[0], 10) : now.getHours();
   let min = currentValue ? parseInt(currentValue.split(':')[1], 10) : Math.round(now.getMinutes() / 5) * 5 % 60;
   let ampmVal = h24 >= 12 ? 'PM' : 'AM';
   let h12Val = h24 % 12 === 0 ? 12 : h24 % 12;
 
-  const hours = Array.from({ length: 12 }, (_, i) => i + 1);
+  // Military time: one 00-23 hour wheel and no AM/PM wheel.
+  const hours = military
+    ? Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'))
+    : Array.from({ length: 12 }, (_, i) => i + 1);
   const minutes = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
   const ampms = ['AM', 'PM'];
+  const value = () => (military
+    ? `${String(h24).padStart(2, '0')}:${String(min).padStart(2, '0')}`
+    : to24Hour(h12Val, min, ampmVal));
 
   const overlay = document.createElement('div');
   overlay.className = 'time-picker-overlay';
   overlay.innerHTML = `
     <div class="time-picker-sheet">
       <div class="time-picker-handle"></div>
-      <div class="time-picker-title" id="tp-title">${dateLabel ? dateLabel + ' – ' : ''}${formatTime12(to24Hour(h12Val, min, ampmVal))}</div>
+      <div class="time-picker-title" id="tp-title">${dateLabel ? dateLabel + ' – ' : ''}${formatTime12(value())}</div>
       <div class="time-picker-columns">
         <div class="tp-highlight-band"></div>
         ${tpBuildColumn('tp-hour', hours, true)}
         ${tpBuildColumn('tp-min', minutes, true)}
-        ${tpBuildColumn('tp-ampm', ampms)}
+        ${military ? '' : tpBuildColumn('tp-ampm', ampms)}
       </div>
       <div class="btn-row" style="padding:0 16px;">
         <button type="button" class="btn" id="tp-clear">Clear</button>
@@ -154,16 +177,20 @@ function openTimePicker(currentValue, dateLabel, onConfirm) {
 
   const title = overlay.querySelector('#tp-title');
   function refreshTitle() {
-    title.textContent = `${dateLabel ? dateLabel + ' – ' : ''}${formatTime12(to24Hour(h12Val, min, ampmVal))}`;
+    title.textContent = `${dateLabel ? dateLabel + ' – ' : ''}${formatTime12(value())}`;
   }
 
   const hourCol = overlay.querySelector('#tp-hour');
   const minCol = overlay.querySelector('#tp-min');
-  const ampmCol = overlay.querySelector('#tp-ampm');
 
-  tpSetupColumn(hourCol, hours.length, h12Val - 1, idx => { h12Val = hours[idx]; refreshTitle(); }, true);
+  if (military) {
+    tpSetupColumn(hourCol, hours.length, h24, idx => { h24 = idx; refreshTitle(); }, true);
+  } else {
+    tpSetupColumn(hourCol, hours.length, h12Val - 1, idx => { h12Val = hours[idx]; refreshTitle(); }, true);
+    const ampmCol = overlay.querySelector('#tp-ampm');
+    tpSetupColumn(ampmCol, ampms.length, ampmVal === 'AM' ? 0 : 1, idx => { ampmVal = ampms[idx]; refreshTitle(); });
+  }
   tpSetupColumn(minCol, minutes.length, min, idx => { min = idx; refreshTitle(); }, true);
-  tpSetupColumn(ampmCol, ampms.length, ampmVal === 'AM' ? 0 : 1, idx => { ampmVal = ampms[idx]; refreshTitle(); });
 
   function close() {
     overlay.remove();
@@ -172,7 +199,7 @@ function openTimePicker(currentValue, dateLabel, onConfirm) {
     if (e.target === overlay) close();
   });
   overlay.querySelector('#tp-confirm').addEventListener('click', () => {
-    onConfirm(to24Hour(h12Val, min, ampmVal));
+    onConfirm(value());
     close();
   });
   overlay.querySelector('#tp-clear').addEventListener('click', () => {

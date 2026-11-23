@@ -984,7 +984,7 @@ const Todo = {
       const canLater = !!(st && st.first && (r.remindIds || []).includes(userId));
       const mySnooze = st && ((st.snoozes || {})[userId] || 0) > Date.now() ? st.snoozes[userId] : null;
       const doneText = st && st.doneBy
-        ? `${st.doneBy === userId ? 'You' : ((Store.getAccount(st.doneBy) || {}).name || 'Someone')}, ${new Date(st.doneAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
+        ? `${st.doneBy === userId ? 'You' : ((Store.getAccount(st.doneBy) || {}).name || 'Someone')}, ${formatClock(st.doneAt)}`
         : '';
       row.innerHTML = `
         <button type="button" class="reminder-row-main" data-edit>
@@ -998,7 +998,7 @@ const Todo = {
           ? `<span class="reminder-done">${icon('check')}<span>${escapeHTML(doneText)}</span></span>`
           : `<span class="reminder-actions">
               <button type="button" class="btn btn-primary reminder-got-it" data-got>Got it</button>
-              ${canLater ? `<button type="button" class="link-btn reminder-later" data-later>${mySnooze ? `Again at ${new Date(mySnooze).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : 'Later'}</button>` : ''}
+              ${canLater ? `<button type="button" class="link-btn reminder-later" data-later>${mySnooze ? `Again at ${formatClock(mySnooze)}` : 'Later'}</button>` : ''}
             </span>`}
       `;
       row.querySelector('[data-edit]').addEventListener('click', () => this.openReminderModal(r));

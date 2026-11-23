@@ -403,8 +403,7 @@ const App = {
         : formatISO(addToDate(new Date(), 'daily', 1)) === p.occDate ? 'Tomorrow'
         : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
       if (!p.event.time) return day;
-      const [hh, mm] = p.event.time.split(':').map(Number);
-      return `${day} at ${hh % 12 || 12}:${String(mm).padStart(2, '0')} ${hh >= 12 ? 'PM' : 'AM'}`;
+      return `${day} at ${formatTime12(p.event.time)}`;
     };
     openModal(`
       <div class="modal-header"><h2>Reminder</h2><button class="modal-close" id="ack-close" aria-label="Close">${icon('x')}</button></div>

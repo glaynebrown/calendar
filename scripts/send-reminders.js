@@ -93,7 +93,8 @@ function zonedTimeToUtc(dateStr, timeStr, timeZone) {
 // worked out from the day it is for the RECIPIENT right now (in their own
 // timezone), not the event's date alone, so a reminder set a day ahead
 // says "Tomorrow".
-function formatReminderBody(event, occDate, timeZone) {
+// military: the recipient's "Military time" setting (15:00 vs 3:00 PM).
+function formatReminderBody(event, occDate, timeZone, military) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
     timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
   }).formatToParts(new Date()).map(p => [p.type, p.value]));
@@ -104,6 +105,7 @@ function formatReminderBody(event, occDate, timeZone) {
     : new Date(`${occDate}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' });
   if (!event.time) return day;
   const [hh, mm] = event.time.split(':').map(Number);
+  if (military) return `${day} at ${pad2(hh)}:${pad2(mm)}`;
   const period = hh >= 12 ? 'PM' : 'AM';
   const h12 = hh % 12 || 12;
   return `${day} at ${h12}:${pad2(mm)} ${period}`;
@@ -289,7 +291,7 @@ async function main() {
           const acct = await getAccount(uid);
           const occDate = key.split('_')[0];
           if (acct && await sendTo(acct, uid, event.title || 'Reminder',
-            `${formatReminderBody(event, occDate, acct.timezone || timezone)} (reminding you again)`)) sentCount++;
+            `${formatReminderBody(event, occDate, acct.timezone || timezone, acct.militaryTime)} (reminding you again)`)) sentCount++;
           const prevObj = (event.sentReminders || {})[key];
           if (prevObj && typeof prevObj === 'object') {
             snoozeUpd[`sentReminders.${key}.n`] = 1;
@@ -345,7 +347,7 @@ async function main() {
 
           if (dueToSend) {
             const title = event.title || 'Reminder';
-            const body = formatReminderBody(event, occDate, recipientTz);
+            const body = formatReminderBody(event, occDate, recipientTz, recipient && recipient.militaryTime);
             if (await sendTo(recipient, uid, title, prev ? `${body} (tap to open, then Got it)` : body)) {
               sentCount++;
               console.log(`Sent reminder for "${event.title}" (${occDate}) to ${uid}${prev ? ` (repeat ${prev.n + 1})` : ''}`);
@@ -373,7 +375,7 @@ async function main() {
             for (const helperId of helpers) {
               const helper = await getAccount(helperId);
               if (!helper) continue;
-              const body = `${event.title || 'An event'}, ${formatReminderBody(event, occDate, helper.timezone || recipientTz)}`;
+              const body = `${event.title || 'An event'}, ${formatReminderBody(event, occDate, helper.timezone || recipientTz, helper.militaryTime)}`;
               if (await sendTo(helper, helperId, `${recipient.name || 'Someone'} hasn't seen a reminder`, body)) sentCount++;
             }
             console.log(`Alerted ${helpers.size} connection(s) for "${event.title}" (${occDate}), ${uid}`);
@@ -445,7 +447,7 @@ async function main() {
       const nag = nagAll.filter(p => !snoozedNow(p.uid));
       const title = r.title || 'Reminder';
       const bodyFor = (p, repeat) => {
-        const base = formatReminderBody({ time: r.time }, occ, p.acct.timezone || tz);
+        const base = formatReminderBody({ time: r.time }, occ, p.acct.timezone || tz, p.acct.militaryTime);
         return [base, r.note].filter(Boolean).join(' · ') + (repeat ? ' (tap to open, then Got it)' : '');
       };
 
@@ -486,7 +488,7 @@ async function main() {
         for (const helperId of told) {
           const helper = await getAccount(helperId);
           if (!helper) continue;
-          const body = `${title}, ${formatReminderBody({ time: r.time }, occ, helper.timezone || tz)}`;
+          const body = `${title}, ${formatReminderBody({ time: r.time }, occ, helper.timezone || tz, helper.militaryTime)}`;
           if (await sendTo(helper, helperId, `${names} hasn't tapped Got it`, body)) sentCount++;
         }
         alerted = true;
@@ -525,7 +527,7 @@ async function main() {
           if (!until || until > nowMs) continue;
           const acct = await getAccount(uid);
           if (acct) {
-            const base = formatReminderBody({ time: r.time }, st.occDate, acct.timezone || r.timeZone || 'America/New_York');
+            const base = formatReminderBody({ time: r.time }, st.occDate, acct.timezone || r.timeZone || 'America/New_York', acct.militaryTime);
             if (await sendTo(acct, uid, r.title || 'Reminder', [base, r.note].filter(Boolean).join(' · ') + ' (reminding you again)')) sentCount++;
             // Still on today's reminder -- pick their repeats back up.
             if (acct.nagReminders && r.nextOccDate === st.occDate) {

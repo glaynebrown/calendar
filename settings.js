@@ -462,6 +462,13 @@ const Settings = {
             ].map(([val, label]) => `<option value="${val}" ${Store.getDefaultCalendarView(userId) === val ? 'selected' : ''}>${label}</option>`).join('')}
           </select>
         </div>
+        <label class="switch-row" id="st-military-row" style="margin-bottom:14px;">
+          <span>Military time<span class="st-row-sub">Shows 15:00 instead of 3:00 PM</span></span>
+          <span class="switch">
+            <input type="checkbox" id="st-military-toggle" ${me && me.militaryTime ? 'checked' : ''}>
+            <span class="switch-track"></span>
+          </span>
+        </label>
         <div class="field" id="st-viewmode-row">
           <label>In the View menu, show…</label>
           <label class="st-invite-opt st-viewmode-opt${Store.getViewMode(userId) !== 'checklist' ? ' selected' : ''}">
@@ -602,6 +609,11 @@ const Settings = {
         Calendar.render();
       });
 
+      root.querySelector('#st-military-toggle').addEventListener('change', e => {
+        Store.updateAccount(userId, { militaryTime: e.target.checked });
+        Calendar.render();
+        if (typeof Todo !== 'undefined') Todo.render();
+      });
       root.querySelectorAll('input[name="st-viewmode"]').forEach(radio => radio.addEventListener('change', () => {
         Store.setViewMode(userId, radio.value);
         root.querySelectorAll('.st-viewmode-opt').forEach(opt => opt.classList.toggle('selected', opt.contains(radio)));

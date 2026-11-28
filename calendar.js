@@ -2783,11 +2783,37 @@ const Calendar = {
     const rowHeight = lockedGridHeight / numRows;
 
     const BAR_SLOT = 16;
+    // Multi-day bars, packed into rows per week: a bar takes the first row
+    // that's free on every day it crosses, so bars that don't overlap
+    // (e.g. Mon-Thu and Fri-Sat) share a row. Each day then reserves room
+    // for the rows its own bars actually reach -- reserving by count but
+    // placing by list position is what used to drop a bar onto that day's
+    // events.
+    const barLanesByWeek = [];
     const barCoverageByDate = {};
-    gridDates.forEach(d => {
-      const ds = formatISO(d);
-      barCoverageByDate[ds] = multiDayEvents.filter(ev => ev.date <= ds && ev.endDate >= ds).length;
-    });
+    for (let w = 0; w < gridDates.length; w += 7) {
+      const weekStart = formatISO(gridDates[w]);
+      const weekEnd = formatISO(gridDates[w + 6]);
+      const weekDs = gridDates.slice(w, w + 7).map(formatISO);
+      const used = weekDs.map(() => []);
+      const placed = multiDayEvents
+        .filter(ev => ev.date <= weekEnd && ev.endDate >= weekStart)
+        .map(ev => {
+          const segStart = ev.date > weekStart ? ev.date : weekStart;
+          const segEnd = ev.endDate < weekEnd ? ev.endDate : weekEnd;
+          return { ev, segStart, segEnd, colStart: weekDs.indexOf(segStart), colEnd: weekDs.indexOf(segEnd) };
+        })
+        .filter(p => p.colStart !== -1 && p.colEnd !== -1)
+        .sort((a, b) => a.colStart - b.colStart || (b.colEnd - b.colStart) - (a.colEnd - a.colStart));
+      placed.forEach(p => {
+        let lane = 0;
+        while (used.slice(p.colStart, p.colEnd + 1).some(lanes => lanes.includes(lane))) lane++;
+        p.lane = lane;
+        for (let c = p.colStart; c <= p.colEnd; c++) used[c].push(lane);
+      });
+      barLanesByWeek[w / 7] = placed;
+      weekDs.forEach((ds, c) => { barCoverageByDate[ds] = used[c].length ? Math.max(...used[c]) + 1 : 0; });
+    }
     // Room reserved at the bottom of each cell a multi-day note crosses --
     // one slot per note touching that week, so every note in the week can
     // share one baseline without running off the bottom of the row.
@@ -2909,13 +2935,7 @@ const Calendar = {
       const weekDates = gridDates.slice(w, w + 7);
       const weekStart = formatISO(weekDates[0]);
       const weekEnd = formatISO(weekDates[6]);
-      const overlapping = multiDayEvents.filter(ev => ev.date <= weekEnd && ev.endDate >= weekStart);
-      overlapping.forEach((ev, stackIdx) => {
-        const segStart = ev.date > weekStart ? ev.date : weekStart;
-        const segEnd = ev.endDate < weekEnd ? ev.endDate : weekEnd;
-        const colStart = weekDates.findIndex(d => formatISO(d) === segStart);
-        const colEnd = weekDates.findIndex(d => formatISO(d) === segEnd);
-        if (colStart === -1 || colEnd === -1) return;
+      barLanesByWeek[w / 7].forEach(({ ev, segStart, segEnd, colStart, colEnd, lane: stackIdx }) => {
         const rectStart = dayCellEls[w + colStart].getBoundingClientRect();
         const rectEnd = dayCellEls[w + colEnd].getBoundingClientRect();
         // Measured from the actual day-number's rendered bottom edge (not a
